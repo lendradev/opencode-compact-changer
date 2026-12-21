@@ -1,0 +1,28 @@
+{
+  "name": "opencode-compact-changer",
+  "version": "1.0.0",
+  "description": "Set OpenCode's compaction size from the TUI, once for every model.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/server.ts",
+    "./tui": "./src/tui.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.6.0"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.1",
+    "@types/bun": "1.3.6",
+    "typescript": "5.9.2"
+  },
+  "overrides": {
+    "glob": "14.0.6",
+    "minimatch": "11.0.10",
+    "tar": "8.0.2"
+  }
+}

@@ -59,17 +59,17 @@ Jangan memindai seluruh repo kecuali tugasnya membutuhkan. Cari dengan target (n
 
 | Item | Nilai |
 |---|---|
-| Bahasa / framework | `<isi>` |
-| Package manager | `<isi>` |
-| Install | `<isi>` |
-| Dev server | `<isi>` |
-| Build | `<isi>` |
-| Lint / type-check | `<isi>` |
-| Test | `<isi>` |
-| Database / layanan | `<isi>` |
-| Design tokens / komponen | `<isi, mis. src/styles/tokens.css>` |
-| Target platform / browser | `<isi>` |
-| Kepatuhan (GDPR, UU PDP, PCI, dll.) | `<isi atau "tidak ada">` |
+| Bahasa / framework | TypeScript (ES2022), Bun runtime, tanpa framework |
+| Package manager | Bun (`bun.lock`) |
+| Install | `bash scripts/install.sh` (hard link plugin ke `~/.config/opencode/plugins/`) |
+| Dev server | Tidak ada; plugin dimuat OpenCode sebagai proses |
+| Build | Tidak ada; plugin berjalan dari source TypeScript |
+| Lint / type-check | `bun run typecheck` (`tsc --noEmit`) |
+| Test | `bun test` |
+| Database / layanan | Tidak ada; state di file JSON config OpenCode |
+| Design tokens / komponen | Dialog bawaan OpenCode (`ctx.ui.dialog.select` / `prompt`) |
+| Target platform / browser | Terminal TUI OpenCode 2.6+ |
+| Kepatuhan (GDPR, UU PDP, PCI, dll.) | tidak ada |
 
 Jika masih `<isi>` dan root project sudah berisi kode: simpulkan dari file konfigurasi, usulkan isian ke user, jangan mengubah file ini tanpa persetujuan.
 
