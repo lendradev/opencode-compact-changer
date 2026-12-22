@@ -21,10 +21,13 @@ cd opencode-compact-changer
 bash scripts/install.sh
 ```
 
-The install script hard-links the plugin into `~/.config/opencode/plugins/compact-changer`,
-so the installed plugin *is* the source: edit a file and restart OpenCode, no build step.
-Because a hard link cannot cross filesystems, the links live in `.plugin/` inside this
-project and the config directory points at them.
+The install script copies the plugin into `~/.config/opencode/plugins/compact-changer` as
+real files, not a symlink. OpenCode's plugin loader refuses an entrypoint that sits outside
+the plugin directory, and a symlink into a checkout breaks when the checkout moves.
+
+When the project and the config directory share a filesystem the script hard-links instead,
+so an edit to the source is the edit in the installed plugin. Across filesystems a hard link
+is impossible, so it copies: run the script again after changing the source.
 
 Requires OpenCode 2.6 or newer.
 

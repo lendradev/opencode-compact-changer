@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Installs the plugin into OpenCode's plugin directory.
 #
-# The plugin runs from hard links to the source, so a change to the source is
-# the change in the installed plugin: no copy step, no stale build. The links
-# have to live on the same filesystem as the source, and the OpenCode config
-# directory is on another one, so the links live in this project and the
-# config directory points at them.
+# The plugin is copied there as real files, not a symlink: a symlink that points
+# outside the plugin directory is refused by OpenCode's plugin loader, and a
+# symlink into this project would break the moment the project moves.
+#
+# A hard link is used when the source and the config directory share a
+# filesystem, because then an edit to the source is the edit in the installed
+# plugin. Across filesystems that is impossible, so a plain copy is made
+# instead: run this script again after changing the source.
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-INSTALL="$ROOT/.plugin"
 CONFIG_DIR="${OPENCODE_CONFIG_DIR:-$HOME/.config/opencode}"
 TARGET="$CONFIG_DIR/plugins/compact-changer"
 
@@ -18,13 +19,20 @@ if [[ ! -d "$CONFIG_DIR/plugins" ]]; then
   exit 1
 fi
 
-rm -rf "$INSTALL"
-mkdir -p "$INSTALL"
-cp -al "$ROOT/package.json" "$INSTALL/"
-cp -al "$ROOT/src" "$INSTALL/"
+# Clear the old install, keeping the directory itself.
+if [[ -d "$TARGET" && ! -L "$TARGET" ]]; then
+  find "$TARGET" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+else
+  rm -f "$TARGET"
+fi
+mkdir -p "$TARGET"
 
-# The plugin directory is a symlink: OpenCode resolves the entrypoint against
-# the directory it holds, and a symlink that points outside it is refused.
-ln -sfn "$INSTALL" "$TARGET"
-
-echo "Installed $TARGET -> $INSTALL"
+if [[ "$(stat -c '%d' "$ROOT")" == "$(stat -c '%d' "$TARGET")" ]]; then
+  cp -al "$ROOT/package.json" "$TARGET/"
+  cp -al "$ROOT/src" "$TARGET/"
+  echo "Installed $TARGET (hard links to the source)"
+else
+  cp -r "$ROOT/package.json" "$TARGET/"
+  cp -r "$ROOT/src" "$TARGET/"
+  echo "Installed $TARGET (copy; run this script again after changing the source)"
+fi
