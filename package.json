@@ -4,10 +4,6 @@
   "description": "Set OpenCode's compaction size from the TUI, once for every model.",
   "type": "module",
   "license": "MIT",
-  "exports": {
-    ".": "./src/server.ts",
-    "./tui": "./src/tui.ts"
-  },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit"

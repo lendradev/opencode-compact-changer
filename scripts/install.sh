@@ -28,11 +28,11 @@ fi
 mkdir -p "$TARGET"
 
 if [[ "$(stat -c '%d' "$ROOT")" == "$(stat -c '%d' "$TARGET")" ]]; then
-  cp -al "$ROOT/package.json" "$TARGET/"
+  cp -al "$ROOT/package.json" "$ROOT/server.ts" "$ROOT/tui.ts" "$TARGET/"
   cp -al "$ROOT/src" "$TARGET/"
   echo "Installed $TARGET (hard links to the source)"
 else
-  cp -r "$ROOT/package.json" "$TARGET/"
+  cp -r "$ROOT/package.json" "$ROOT/server.ts" "$ROOT/tui.ts" "$TARGET/"
   cp -r "$ROOT/src" "$TARGET/"
   echo "Installed $TARGET (copy; run this script again after changing the source)"
 fi
