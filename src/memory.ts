@@ -1,11 +1,10 @@
 /**
  * The compaction size the sessions remember.
  *
- * OpenCode's compaction settings are global: one `compaction.buffer` covers
- * every model and every session. That is the wanted behaviour - one setting
- * for all models - but a session that picked a size loses it when another
- * session picks a different one. So the choice is kept per session here, and
- * the session in use is the one whose choice is in force.
+ * The size a session picks is kept per session here, and the session in use
+ * is the one whose size is in force. A session that has not picked one
+ * inherits the newest pick, so a new session starts with the size that was
+ * set, the way an auto-compaction setting persists.
  *
  * The memory lives in a file beside the OpenCode config, because the TUI
  * plugin and the server plugin have separate key-value stores and both need
@@ -14,11 +13,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { Buffer } from "./settings.ts"
+
+/** The size a session settled on: the point the conversation is compacted at. */
+export type CompactSize = number
 
 export interface SessionChoice {
-  /** The buffer this session settled on. */
-  readonly buffer: Buffer
+  /** The size this session settled on. */
+  readonly size: CompactSize
   /** When the session made the choice, as epoch milliseconds. */
   readonly at: number
 }
@@ -27,7 +28,7 @@ export interface SessionMemory {
   /** The size each session remembers. */
   readonly sessions: Record<string, SessionChoice>
   /** The size a session starts with, used when no session has chosen one. */
-  readonly fallback?: Buffer
+  readonly fallback?: CompactSize
 }
 
 export const EMPTY_MEMORY: SessionMemory = { sessions: {} }
@@ -46,16 +47,16 @@ export function parseMemory(value: unknown): SessionMemory {
   if (typeof raw.sessions === "object" && raw.sessions !== null) {
     for (const [id, choice] of Object.entries(raw.sessions)) {
       if (typeof choice !== "object" || choice === null) continue
-      const buffer = (choice as SessionChoice).buffer
-      if (typeof buffer !== "string" && typeof buffer !== "number") continue
+      const size = (choice as SessionChoice).size
+      if (typeof size !== "number" || !Number.isFinite(size) || size <= 0) continue
       const at = (choice as SessionChoice).at
-      sessions[id] = { buffer, at: typeof at === "number" ? at : 0 }
+      sessions[id] = { size, at: typeof at === "number" ? at : 0 }
     }
   }
   const fallback = raw.fallback
   return {
     sessions,
-    ...(typeof fallback === "string" || typeof fallback === "number" ? { fallback } : {}),
+    ...(typeof fallback === "number" && Number.isFinite(fallback) && fallback > 0 ? { fallback } : {}),
   }
 }
 
@@ -80,12 +81,12 @@ export function writeMemory(memory: SessionMemory, file = memoryPath()): void {
 
 /**
  * The size that should be in force for a session: the one it chose, else the
- * fallback, else undefined, which leaves OpenCode's own default alone.
+ * fallback, else undefined, which leaves OpenCode's own windows alone.
  */
-export function resolveBuffer(memory: SessionMemory, sessionID: string | undefined): Buffer | undefined {
+export function resolveSize(memory: SessionMemory, sessionID: string | undefined): CompactSize | undefined {
   if (sessionID) {
     const choice = memory.sessions[sessionID]
-    if (choice) return choice.buffer
+    if (choice) return choice.size
   }
   return memory.fallback
 }
@@ -94,19 +95,19 @@ export function resolveBuffer(memory: SessionMemory, sessionID: string | undefin
  * The most recently chosen size among the sessions, which is what a new
  * session inherits so the setting does not jump back to the default.
  */
-export function latestBuffer(memory: SessionMemory): Buffer | undefined {
+export function latestSize(memory: SessionMemory): CompactSize | undefined {
   let latest: SessionChoice | undefined
   for (const choice of Object.values(memory.sessions)) {
     if (!latest || choice.at > latest.at) latest = choice
   }
-  return latest?.buffer ?? memory.fallback
+  return latest?.size ?? memory.fallback
 }
 
 /** Remembers a session's choice, and keeps the fallback on the newest choice. */
-export function rememberChoice(memory: SessionMemory, sessionID: string | undefined, buffer: Buffer | undefined): SessionMemory {
+export function rememberChoice(memory: SessionMemory, sessionID: string | undefined, size: CompactSize | undefined): SessionMemory {
   const sessions = { ...memory.sessions }
-  if (sessionID && buffer !== undefined) sessions[sessionID] = { buffer, at: Date.now() }
-  const fallback = buffer ?? latestBuffer({ ...memory, sessions })
+  if (sessionID && size !== undefined) sessions[sessionID] = { size, at: Date.now() }
+  const fallback = size ?? latestSize({ ...memory, sessions })
   return {
     sessions,
     ...(fallback !== undefined ? { fallback } : {}),

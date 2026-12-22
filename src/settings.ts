@@ -1,29 +1,23 @@
 /**
- * The compaction size lives in the global OpenCode config, because that is the
- * only place OpenCode reads it from. `compaction.buffer` accepts a share of
- * the model's window ("20%") or a token count, and applies to every model, so
- * one setting covers every session and every model.
+ * The compaction size, read from and written to the global OpenCode config.
+ *
+ * OpenCode has no per-model compaction setting: `compaction.buffer` is global
+ * and every model follows it. What is per-model is the window a model may
+ * use, `providers.<id>.models.<mid>.limit`, and that window is what decides
+ * when a conversation is compacted.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 
-/** A share of the model's window, such as "20%". OpenCode accepts 1% up to but not including 100%. */
-export type Percent = `${number}%`
-
-/** A token count. OpenCode reads it as an absolute number of tokens. */
-export type TokenCount = number
-
-export type Buffer = Percent | TokenCount
-
-export interface CompactionSettings {
-  readonly buffer?: Buffer
-  readonly auto?: boolean
-  readonly background?: boolean
-  readonly keep?: number
+/** A model's window, as the config declares it. */
+export interface ModelLimit {
+  readonly context?: number
+  readonly input?: number
+  readonly output?: number
 }
 
-/** The config file OpenCode reads the compaction settings from. */
+/** The config file OpenCode reads its settings from. */
 export function globalConfigPath(): string {
   const directory = process.env.OPENCODE_CONFIG_DIR ?? path.join(os.homedir(), ".config", "opencode")
   const json = path.join(directory, "opencode.json")
@@ -50,70 +44,89 @@ export function readConfig(file = globalConfigPath()): Record<string, unknown> {
   }
 }
 
-/**
- * Writes the compaction settings into the config file. The file is written to a
- * sibling temp file and renamed, so a watcher never reads a half-written config.
- */
-export function writeCompaction(settings: CompactionSettings, file = globalConfigPath()): void {
-  const config = readConfig(file)
-  const current =
-    typeof config.compaction === "object" && config.compaction !== null && !Array.isArray(config.compaction)
-      ? (config.compaction as Record<string, unknown>)
-      : {}
-  const next: Record<string, unknown> = { ...current }
-  if (settings.buffer !== undefined) next.buffer = settings.buffer
-  if (settings.auto !== undefined) next.auto = settings.auto
-  if (settings.background !== undefined) next.background = settings.background
-  if (settings.keep !== undefined) next.keep = { ...(typeof current.keep === "object" ? current.keep : {}), tokens: settings.keep }
-  config.compaction = next
-  writeConfig(config, file)
-}
-
 /** Writes the config out, so a watcher never reads a half-written file. */
-function writeConfig(config: Record<string, unknown>, file: string): void {
+export function writeConfig(config: Record<string, unknown>, file = globalConfigPath()): void {
   const directory = path.dirname(file)
   const temporary = path.join(directory, `.${path.basename(file)}.compact-changer.tmp`)
   writeFileSync(temporary, `${JSON.stringify(config, null, 2)}\n`, "utf8")
   renameSync(temporary, file)
 }
 
-/** Removes the buffer, so OpenCode's own default takes over again. */
-export function clearBuffer(file = globalConfigPath()): void {
+/** One model the config declares, with the window it declares. */
+export interface DeclaredModel {
+  readonly key: string
+  readonly providerID: string
+  readonly modelID: string
+  readonly limit: ModelLimit
+}
+
+/**
+ * Every model the config declares with a window. A model the config does not
+ * mention keeps the window OpenCode's catalog gives it.
+ */
+export function readDeclaredModels(file = globalConfigPath()): DeclaredModel[] {
   const config = readConfig(file)
-  if (typeof config.compaction !== "object" || config.compaction === null || Array.isArray(config.compaction)) return
-  const next: Record<string, unknown> = { ...(config.compaction as Record<string, unknown>) }
-  delete next.buffer
-  if (Object.keys(next).length === 0) delete config.compaction
-  else config.compaction = next
+  const providers = config.providers
+  if (typeof providers !== "object" || providers === null || Array.isArray(providers)) return []
+  const declared: DeclaredModel[] = []
+  for (const [providerID, provider] of Object.entries(providers as Record<string, unknown>)) {
+    if (typeof provider !== "object" || provider === null || Array.isArray(provider)) continue
+    const models = (provider as { models?: unknown }).models
+    if (typeof models !== "object" || models === null || Array.isArray(models)) continue
+    for (const [modelID, model] of Object.entries(models as Record<string, unknown>)) {
+      if (typeof model !== "object" || model === null || Array.isArray(model)) continue
+      const limit = (model as { limit?: unknown }).limit
+      if (typeof limit !== "object" || limit === null || Array.isArray(limit)) continue
+      const entry: ModelLimit = {
+        ...(typeof (limit as ModelLimit).context === "number" ? { context: (limit as ModelLimit).context } : {}),
+        ...(typeof (limit as ModelLimit).input === "number" ? { input: (limit as ModelLimit).input } : {}),
+        ...(typeof (limit as ModelLimit).output === "number" ? { output: (limit as ModelLimit).output } : {}),
+      }
+      if (entry.context === undefined && entry.input === undefined) continue
+      declared.push({ key: `${providerID}/${modelID}`, providerID, modelID, limit: entry })
+    }
+  }
+  return declared
+}
+
+/**
+ * Writes a window into every named model of the config. A model the config
+ * does not declare is left alone, so it keeps OpenCode's own window.
+ */
+export function writeModelLimits(limits: Record<string, ModelLimit>, file = globalConfigPath()): void {
+  const config = readConfig(file)
+  const providers = config.providers
+  if (typeof providers !== "object" || providers === null || Array.isArray(providers)) return
+  const next: Record<string, unknown> = { ...(providers as Record<string, unknown>) }
+  for (const declared of readDeclaredModels(file)) {
+    const limit = limits[declared.key]
+    if (!limit) continue
+    const provider = next[declared.providerID]
+    if (typeof provider !== "object" || provider === null || Array.isArray(provider)) continue
+    const models = (provider as { models?: unknown }).models
+    if (typeof models !== "object" || models === null || Array.isArray(models)) continue
+    const nextModels: Record<string, unknown> = { ...(models as Record<string, unknown>) }
+    const model = nextModels[declared.modelID]
+    if (typeof model !== "object" || model === null || Array.isArray(model)) continue
+    nextModels[declared.modelID] = { ...(model as Record<string, unknown>), limit }
+    next[declared.providerID] = { ...(provider as Record<string, unknown>), models: nextModels }
+  }
+  config.providers = next
   writeConfig(config, file)
 }
 
-/** The compaction settings currently in force, as OpenCode resolves them. */
-export function readCompaction(file = globalConfigPath()): CompactionSettings {
+/**
+ * Removes the global buffer. It applies to every model at once and shifts
+ * every model's compaction point, which is exactly what a per-model size
+ * cannot live with.
+ */
+export function clearBuffer(file = globalConfigPath()): void {
   const config = readConfig(file)
-  const compaction =
-    typeof config.compaction === "object" && config.compaction !== null && !Array.isArray(config.compaction)
-      ? (config.compaction as Record<string, unknown>)
-      : {}
-  const buffer = compaction.buffer
-  const keep =
-    typeof compaction.keep === "object" && compaction.keep !== null && !Array.isArray(compaction.keep)
-      ? (compaction.keep as Record<string, unknown>).tokens
-      : undefined
-  return {
-    ...(typeof buffer === "string" || typeof buffer === "number" ? { buffer: buffer as Buffer } : {}),
-    ...(typeof compaction.auto === "boolean" ? { auto: compaction.auto } : {}),
-    ...(typeof compaction.background === "boolean" ? { background: compaction.background } : {}),
-    ...(typeof keep === "number" ? { keep } : {}),
-  }
+  const compaction = config.compaction
+  if (typeof compaction !== "object" || compaction === null || Array.isArray(compaction)) return
+  const next: Record<string, unknown> = { ...(compaction as Record<string, unknown>) }
+  delete next.buffer
+  if (Object.keys(next).length) config.compaction = next
+  else delete config.compaction
+  writeConfig(config, file)
 }
-
-/** A human-readable form of the buffer, for the dialog. */
-export function describeBuffer(buffer: Buffer | undefined): string {
-  if (buffer === undefined) return "OpenCode default"
-  if (typeof buffer === "number") return `${buffer.toLocaleString()} tokens`
-  return `${buffer} of the window`
-}
-
-/** OpenCode's own fallback when no buffer is set: 15% of the window, and at least 16k tokens. */
-export const DEFAULT_BUFFER: Percent = "15%"

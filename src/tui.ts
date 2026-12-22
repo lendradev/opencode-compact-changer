@@ -2,27 +2,18 @@
  * The compaction size changer: the TUI half.
  *
  * One command, `/compact-size`, opens a picker that sets the compaction
- * buffer. The buffer is OpenCode's own `compaction.buffer`, so it applies to
- * every model: a share of the model's window ("20%" compacts at 80% full) or
- * an absolute token count. The choice is also remembered for the session and
- * for the sessions after it.
+ * point. The point is the size of the prompt at which the conversation is
+ * compacted, and it holds for the session that picked it and for the
+ * sessions after it.
  */
 import type { Plugin } from "@opencode/plugin/tui"
-import { applyBuffer, bufferInForce, clearBuffer } from "./apply.ts"
-import { describeBuffer, type Buffer, type Percent } from "./settings.ts"
-import { latestBuffer, readMemory, rememberChoice, writeMemory } from "./memory.ts"
+import { applySize, clearBuffer, sizeInForce } from "./apply.ts"
+import { readMemory, rememberChoice, writeMemory, latestSize } from "./memory.ts"
 
-/** The shares OpenCode accepts, from "1%" up to but not including "100%". */
-const PERCENT_PRESETS: readonly Percent[] = ["10%", "15%", "20%", "25%", "30%", "40%", "50%"]
-
-/** The token counts offered for the models whose window is known in tokens. */
-const TOKEN_PRESETS: readonly number[] = [32_000, 64_000, 100_000, 128_000, 160_000, 200_000]
-
-type Choice =
-  | { readonly kind: "percent"; readonly value: Buffer }
-  | { readonly kind: "tokens"; readonly value: number }
-  | { readonly kind: "custom" }
-  | { readonly kind: "reset" }
+/** The sizes offered: a fixed point in tokens. */
+export const SIZE_PRESETS: readonly number[] = [
+  100_000, 200_000, 300_000, 400_000, 500_000, 600_000, 700_000, 800_000, 900_000, 1_000_000,
+]
 
 export const compactChangerTui = {
   id: "compact-changer",
@@ -60,100 +51,83 @@ function currentSessionID(ctx: Plugin.Context): string | undefined {
 
 async function open(ctx: Plugin.Context) {
   const sessionID = currentSessionID(ctx)
-  const inForce = bufferInForce()
-  const choice = await ctx.ui.dialog.select<Choice>({
+  const inForce = sizeInForce()
+  const choice = await ctx.ui.dialog.select<number>({
     title: "Compact size",
-    placeholder: "How much room to keep free below the model's window",
+    placeholder: "The size of the prompt at which the conversation is compacted",
     options: [
-      ...PERCENT_PRESETS.map((value) => ({
-        title: value,
-        value: { kind: "percent", value } as Choice,
-        description: describe(value),
-      })),
-      ...TOKEN_PRESETS.map((value) => ({
-        title: `${value.toLocaleString()} tokens`,
-        value: { kind: "tokens", value } as Choice,
-        description: describe(value),
+      ...SIZE_PRESETS.map((value) => ({
+        title: value === 1_000_000 ? "1,000,000 tokens" : `${value.toLocaleString()} tokens`,
+        value,
+        description: "Compact at this size",
       })),
       {
         title: "Custom value…",
-        value: { kind: "custom" } as Choice,
-        description: 'Type a percentage such as "35%" or a token count such as "90000"',
+        value: -1,
+        description: "Type a token count such as \"750000\"",
       },
       {
         title: "Reset to OpenCode's default",
-        value: { kind: "reset" } as Choice,
-        description: "Remove the buffer and let OpenCode pick",
+        value: -2,
+        description: "Remove the size and let OpenCode pick",
       },
     ],
   })
-  if (!choice) return
+  if (choice === undefined) return
 
-  let buffer: Buffer | undefined
-  if (choice.kind === "percent") buffer = choice.value
-  else if (choice.kind === "tokens") buffer = choice.value
-  else if (choice.kind === "custom") {
+  if (choice === -2) {
+    resetSize(ctx, sessionID)
+    return
+  }
+
+  let size = choice
+  if (choice === -1) {
     const typed = await ctx.ui.dialog.prompt({
       title: "Compact size",
-      description: 'A percentage such as "35%" or a token count such as "90000"',
-      placeholder: "35%",
-      value: typeof inForce === "string" ? inForce : inForce !== undefined ? String(inForce) : "20%",
+      description: "A token count such as \"750000\"",
+      placeholder: "750000",
+      value: inForce !== undefined ? String(inForce) : "500000",
     })
     if (!typed) return
-    buffer = parseCustom(typed)
-    if (buffer === undefined) {
+    const parsed = parseCustom(typed)
+    if (parsed === undefined) {
       ctx.ui.toast.show({
         title: "Compact size",
-        message: `"${typed}" is not a percentage or a token count`,
+        message: `"${typed}" is not a token count`,
         variant: "error",
       })
       return
     }
-  } else {
-    resetBuffer(ctx, sessionID)
-    return
+    size = parsed
   }
 
-  applyBuffer(buffer)
-  const memory = rememberChoice(readMemory(), sessionID, buffer)
+  applySize(size)
+  const memory = rememberChoice(readMemory(), sessionID, size)
   writeMemory(memory)
   ctx.ui.toast.show({
     title: "Compact size",
-    message: `${describeBuffer(buffer)} is now in force for every model`,
+    message: `Compacting at ${size.toLocaleString()} tokens`,
     variant: "success",
   })
 }
 
-/** Puts OpenCode's own default back in force and forgets the choice. */
-function resetBuffer(ctx: Plugin.Context, sessionID: string | undefined) {
+/** Puts OpenCode's own windows back in force and forgets the choice. */
+function resetSize(ctx: Plugin.Context, sessionID: string | undefined) {
   const memory = readMemory()
   const sessions = { ...memory.sessions }
   if (sessionID) delete sessions[sessionID]
-  const remaining = latestBuffer({ sessions })
+  const remaining = latestSize({ sessions })
   writeMemory({ sessions, ...(remaining !== undefined ? { fallback: remaining } : {}) })
-  if (remaining !== undefined) applyBuffer(remaining)
+  if (remaining !== undefined) applySize(remaining)
   else clearBuffer()
   ctx.ui.toast.show({ title: "Compact size", message: "OpenCode's default is back in force", variant: "success" })
 }
 
-/** What a share of the window means, in words. */
-function describe(buffer: Buffer): string {
-  if (typeof buffer === "number") return "an exact number of tokens"
-  const percent = Number.parseFloat(buffer)
-  if (!Number.isFinite(percent)) return "a share of the window"
-  return `compact at ${(100 - percent).toFixed(0)}% full`
-}
-
-/** Parses what the operator typed: "35%" or "90000". */
-export function parseCustom(text: string): Buffer | undefined {
+/** Parses what the operator typed: "750000". */
+export function parseCustom(text: string): number | undefined {
   const trimmed = text.trim().toLowerCase().replace(/[\s,_]/g, "")
   if (!trimmed) return undefined
-  if (trimmed.endsWith("%")) {
-    const percent = Number.parseFloat(trimmed.slice(0, -1))
-    if (!Number.isFinite(percent) || percent < 1 || percent >= 100) return undefined
-    return `${percent}%` as Buffer
-  }
   const tokens = Number.parseFloat(trimmed)
-  if (!Number.isFinite(tokens) || tokens < 0) return undefined
+  if (!Number.isFinite(tokens) || tokens <= 0) return undefined
   return Math.round(tokens)
 }
