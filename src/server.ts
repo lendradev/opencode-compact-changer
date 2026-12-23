@@ -10,10 +10,12 @@
 import type { Plugin } from "@opencode/plugin"
 import { applySize, sizeInForce } from "./apply.ts"
 import { readMemory, resolveSize } from "./memory.ts"
+import { readOptions } from "./options.ts"
 
 export const compactChanger = {
   id: "compact-changer",
   async setup(ctx: Plugin.Context) {
+    const { exclude } = readOptions(ctx.options)
     const stream = ctx.event.subscribe({ types: ["session.viewed"] })
     void (async () => {
       for await (const event of stream) {
@@ -21,8 +23,8 @@ export const compactChanger = {
         if (!sessionID) continue
         const wanted = resolveSize(readMemory(), sessionID)
         if (wanted === undefined) continue
-        if (sizeInForce() === wanted) continue
-        applySize(wanted)
+        if (sizeInForce(undefined, exclude) === wanted) continue
+        applySize(wanted, undefined, exclude)
       }
     })()
   },

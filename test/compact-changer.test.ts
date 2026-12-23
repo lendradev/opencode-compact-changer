@@ -5,9 +5,9 @@ import path from "node:path"
 import { parseCustom, compactChangerTui } from "../src/tui.ts"
 import { compactChanger } from "../src/server.ts"
 import { parseMemory, readMemory, rememberChoice, resolveSize, latestSize } from "../src/memory.ts"
-import { readDeclaredModels, writeModelLimits, clearBuffer } from "../src/settings.ts"
-import { ceilingForWindow, inputWindow, windowForCeiling } from "../src/limits.ts"
-import { limitsFor } from "../src/apply.ts"
+import { readDeclaredModels, writeModelLimits, clearBuffer, clearModelContexts } from "../src/settings.ts"
+import { applySize, limitsFor, resetSize, sizeInForce } from "../src/apply.ts"
+import { isExcluded, readOptions } from "../src/options.ts"
 
 function tempFile(name: string): string {
   return path.join(mkdtempSync(path.join(tmpdir(), "compact-changer-")), name)
@@ -20,6 +20,7 @@ const CONFIG = {
       models: {
         "claude-opus-5-5": { limit: { context: 1_000_000, output: 128_000 } },
         "claude-haiku-4-5": { limit: { context: 200_000, output: 64_000 } },
+        classifier: { limit: { context: 200_000, output: 64_000 } },
       },
     },
   },
@@ -76,7 +77,7 @@ describe("memory", () => {
 describe("tui registration", () => {
   test("the command is reachable from every keymap mode", async () => {
     let layer: any
-    await compactChangerTui.setup({ keymap: { layer: (factory: any) => (layer = factory()) } } as any)
+    await compactChangerTui.setup({ keymap: { layer: (factory: any) => (layer = factory()) }, options: {} } as any)
     // The prompt's autocomplete popup runs in its own mode, so a layer left on
     // the default mode never shows the slash command.
     expect(layer.mode).toBe("global")
@@ -90,6 +91,7 @@ describe("server registration", () => {
   test("setup returns without waiting for the event stream", async () => {
     let subscribed = false
     const ctx = {
+      options: {},
       event: {
         subscribe() {
           subscribed = true
@@ -109,7 +111,11 @@ describe("settings", () => {
     const file = tempFile("opencode.json")
     writeFileSync(file, JSON.stringify(CONFIG))
     const models = readDeclaredModels(file)
-    expect(models.map((model) => model.key)).toEqual(["devcode/claude-opus-5-5", "devcode/claude-haiku-4-5"])
+    expect(models.map((model) => model.key)).toEqual([
+      "devcode/claude-opus-5-5",
+      "devcode/claude-haiku-4-5",
+      "devcode/classifier",
+    ])
     expect(models[0].limit.context).toBe(1_000_000)
   })
 
@@ -132,27 +138,77 @@ describe("settings", () => {
     expect(written.compaction.buffer).toBeUndefined()
     expect(written.compaction.auto).toBe(true)
   })
-})
 
-describe("limits", () => {
-  test("the window that lands the compaction point on the size", () => {
-    const window = windowForCeiling(500_000)
-    expect(ceilingForWindow(window)).toBe(500_000)
-  })
-
-  test("the window a model may use is the smaller of its two limits", () => {
-    expect(inputWindow({ context: 200_000 })).toBe(200_000)
-    expect(inputWindow({ context: 200_000, input: 150_000 })).toBe(150_000)
-    expect(inputWindow({})).toBe(0)
-  })
-
-  test("a model with a window below the size keeps its own window", () => {
+  test("the window is removed and the rest of the settings stay", () => {
     const file = tempFile("opencode.json")
     writeFileSync(file, JSON.stringify(CONFIG))
-    const limits = limitsFor(500_000, file)
-    // The big model gets the window that lands on the size.
-    expect(limits["devcode/claude-opus-5-5"].context).toBe(windowForCeiling(500_000))
-    // The small model keeps its own window, so OpenCode's own point stands.
-    expect(limits["devcode/claude-haiku-4-5"].context).toBe(200_000)
+    clearModelContexts(file)
+    const written = JSON.parse(readFileSync(file, "utf8"))
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.context).toBeUndefined()
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.output).toBe(128_000)
+  })
+})
+
+describe("options", () => {
+  test("the excluded models are read as provider/model names", () => {
+    const options = readOptions({ exclude: ["devcode/classifier", "  ", 42] })
+    expect(options.exclude).toEqual(["devcode/classifier"])
+    expect(isExcluded("devcode/classifier", options.exclude)).toBe(true)
+    expect(isExcluded("devcode/claude-opus-5-5", options.exclude)).toBe(false)
+  })
+
+  test("options that hold something else exclude nothing", () => {
+    expect(readOptions(undefined).exclude).toEqual([])
+    expect(readOptions({ exclude: "devcode/classifier" }).exclude).toEqual([])
+  })
+})
+
+describe("apply", () => {
+  test("the picked size is written as the window, as it is", () => {
+    const file = tempFile("opencode.json")
+    writeFileSync(file, JSON.stringify(CONFIG))
+    applySize(1_000_000, file)
+    const written = JSON.parse(readFileSync(file, "utf8"))
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.context).toBe(1_000_000)
+    expect(written.providers.devcode.models["claude-haiku-4-5"].limit.context).toBe(1_000_000)
+  })
+
+  test("a size above the window in force is written, not refused", () => {
+    const file = tempFile("opencode.json")
+    writeFileSync(file, JSON.stringify(CONFIG))
+    // The window in force is already 600,000 from an earlier pick.
+    applySize(600_000, file)
+    applySize(1_000_000, file)
+    expect(sizeInForce(file)).toBe(1_000_000)
+    // And a smaller size is written too.
+    applySize(300_000, file)
+    expect(sizeInForce(file)).toBe(300_000)
+  })
+
+  test("an excluded model keeps the window it has", () => {
+    const file = tempFile("opencode.json")
+    writeFileSync(file, JSON.stringify(CONFIG))
+    applySize(1_000_000, file, ["devcode/classifier"])
+    const written = JSON.parse(readFileSync(file, "utf8"))
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.context).toBe(1_000_000)
+    expect(written.providers.devcode.models.classifier.limit.context).toBe(200_000)
+  })
+
+  test("the limits that are written carry the size for every model", () => {
+    const file = tempFile("opencode.json")
+    writeFileSync(file, JSON.stringify(CONFIG))
+    const limits = limitsFor(750_000, file)
+    expect(limits["devcode/claude-opus-5-5"].context).toBe(750_000)
+    expect(limits["devcode/claude-opus-5-5"].output).toBe(128_000)
+  })
+
+  test("a reset puts OpenCode's own windows back", () => {
+    const file = tempFile("opencode.json")
+    writeFileSync(file, JSON.stringify(CONFIG))
+    applySize(1_000_000, file)
+    resetSize(file)
+    const written = JSON.parse(readFileSync(file, "utf8"))
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.context).toBeUndefined()
+    expect(written.providers.devcode.models["claude-opus-5-5"].limit.output).toBe(128_000)
   })
 })

@@ -7,8 +7,9 @@
  * sessions after it.
  */
 import type { Plugin } from "@opencode/plugin/tui"
-import { applySize, clearBuffer, sizeInForce } from "./apply.ts"
+import { applySize, resetSize, sizeInForce } from "./apply.ts"
 import { readMemory, rememberChoice, writeMemory, latestSize } from "./memory.ts"
+import { readOptions } from "./options.ts"
 
 /** The sizes offered: a fixed point in tokens. */
 export const SIZE_PRESETS: readonly number[] = [
@@ -18,6 +19,7 @@ export const SIZE_PRESETS: readonly number[] = [
 export const compactChangerTui = {
   id: "compact-changer",
   async setup(ctx: Plugin.Context) {
+    const { exclude } = readOptions(ctx.options)
     ctx.keymap.layer(() => ({
       // The prompt's autocomplete popup runs in its own keymap mode, so a layer
       // left on the default mode is unreachable while the user types the slash
@@ -33,7 +35,7 @@ export const compactChangerTui = {
           palette: true,
           bind: false,
           run: () => {
-            void open(ctx)
+            void open(ctx, exclude)
           },
         },
       ],
@@ -49,9 +51,9 @@ function currentSessionID(ctx: Plugin.Context): string | undefined {
   return route.type === "session" ? route.sessionID : undefined
 }
 
-async function open(ctx: Plugin.Context) {
+async function open(ctx: Plugin.Context, exclude: readonly string[]) {
   const sessionID = currentSessionID(ctx)
-  const inForce = sizeInForce()
+  const inForce = sizeInForce(undefined, exclude)
   const choice = await ctx.ui.dialog.select<number>({
     title: "Compact size",
     placeholder: "The size of the prompt at which the conversation is compacted",
@@ -76,7 +78,7 @@ async function open(ctx: Plugin.Context) {
   if (choice === undefined) return
 
   if (choice === -2) {
-    resetSize(ctx, sessionID)
+    reset(ctx, sessionID, exclude)
     return
   }
 
@@ -101,7 +103,7 @@ async function open(ctx: Plugin.Context) {
     size = parsed
   }
 
-  applySize(size)
+  applySize(size, undefined, exclude)
   const memory = rememberChoice(readMemory(), sessionID, size)
   writeMemory(memory)
   ctx.ui.toast.show({
@@ -112,14 +114,14 @@ async function open(ctx: Plugin.Context) {
 }
 
 /** Puts OpenCode's own windows back in force and forgets the choice. */
-function resetSize(ctx: Plugin.Context, sessionID: string | undefined) {
+function reset(ctx: Plugin.Context, sessionID: string | undefined, exclude: readonly string[]) {
   const memory = readMemory()
   const sessions = { ...memory.sessions }
   if (sessionID) delete sessions[sessionID]
   const remaining = latestSize({ sessions })
   writeMemory({ sessions, ...(remaining !== undefined ? { fallback: remaining } : {}) })
-  if (remaining !== undefined) applySize(remaining)
-  else clearBuffer()
+  if (remaining !== undefined) applySize(remaining, undefined, exclude)
+  else resetSize()
   ctx.ui.toast.show({ title: "Compact size", message: "OpenCode's default is back in force", variant: "success" })
 }
 

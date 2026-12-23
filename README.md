@@ -3,15 +3,15 @@
 Set when OpenCode compacts the conversation, from the TUI.
 
 OpenCode compacts a conversation when the prompt reaches the model's window minus what
-it keeps free: `W - max(15% of W, 16k)`. This plugin gives that point a command:
+it keeps free. This plugin gives that point a command:
 
 ```
 /compact-size
 ```
 
-Open the picker, choose a size, and the conversation is compacted at that size. The choice
-holds for the session that picked it and for the sessions after it, the way an
-auto-compaction setting persists.
+Open the picker, choose a size, and every model of the provider gets a window of that
+size. The choice holds for the session that picked it and for the sessions after it, the
+way an auto-compaction setting persists.
 
 ## Install
 
@@ -40,21 +40,7 @@ The window a model may use, on the other hand, is per model:
 `providers.<id>.models.<mid>.limit.context`. The compaction point follows from that
 window, so the plugin writes the window that puts the point where the chosen size is.
 
-For a size of 500,000 tokens the window written is 588,235, because a window of that size
-keeps 88,235 tokens free:
-
-```
-500,000 = 588,235 - max(15% of 588,235, 16,000)
-```
-
-A model whose own window is already below the chosen size keeps its own window. Its
-compaction point cannot be raised past the window it has, so OpenCode's own point stays in
-force for it.
-
-## What it changes
-
-The `limit.context` of every model the config declares, in
-`~/.config/opencode/opencode.json`:
+The size is written as it is picked. Picking 1,000,000 writes a window of 1,000,000:
 
 ```json
 {
@@ -62,7 +48,7 @@ The `limit.context` of every model the config declares, in
     "devcode": {
       "models": {
         "claude-opus-5-5": {
-          "limit": { "context": 588235, "output": 128000 }
+          "limit": { "context": 1000000, "output": 128000 }
         }
       }
     }
@@ -76,6 +62,26 @@ model at once.
 The plugin writes that file directly, because OpenCode's config API cannot write the
 `limit` of a model. The write is atomic (temp file, then rename), and OpenCode's own
 config watcher reloads it, so the change takes effect without a restart.
+
+## Excluding a model
+
+A model with a window of its own that must not change is excluded in the plugin's
+options, in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "plugins": [
+    {
+      "package": "/home/lendra/.config/opencode/plugins/compact-changer",
+      "options": {
+        "exclude": ["devcode/classifier"]
+      }
+    }
+  ]
+}
+```
+
+An excluded model keeps the window it has. The name is `provider/model`.
 
 ## Usage
 
@@ -103,7 +109,7 @@ bun run typecheck # tsc --noEmit
 ```
 
 `src/tui.ts` is the command, `src/server.ts` re-applies a session's size, `src/settings.ts`
-reads and writes the config, `src/limits.ts` holds the window arithmetic, and
+reads and writes the config, `src/apply.ts` holds the write and the reset, and
 `src/memory.ts` holds the per-session choices.
 
 ## License

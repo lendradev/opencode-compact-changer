@@ -61,7 +61,7 @@ export interface DeclaredModel {
 }
 
 /**
- * Every model the config declares with a window. A model the config does not
+ * Every model the config declares a limit for. A model the config does not
  * mention keeps the window OpenCode's catalog gives it.
  */
 export function readDeclaredModels(file = globalConfigPath()): DeclaredModel[] {
@@ -76,13 +76,12 @@ export function readDeclaredModels(file = globalConfigPath()): DeclaredModel[] {
     for (const [modelID, model] of Object.entries(models as Record<string, unknown>)) {
       if (typeof model !== "object" || model === null || Array.isArray(model)) continue
       const limit = (model as { limit?: unknown }).limit
-      if (typeof limit !== "object" || limit === null || Array.isArray(limit)) continue
+      const values = typeof limit === "object" && limit !== null && !Array.isArray(limit) ? (limit as ModelLimit) : {}
       const entry: ModelLimit = {
-        ...(typeof (limit as ModelLimit).context === "number" ? { context: (limit as ModelLimit).context } : {}),
-        ...(typeof (limit as ModelLimit).input === "number" ? { input: (limit as ModelLimit).input } : {}),
-        ...(typeof (limit as ModelLimit).output === "number" ? { output: (limit as ModelLimit).output } : {}),
+        ...(typeof values.context === "number" ? { context: values.context } : {}),
+        ...(typeof values.input === "number" ? { input: values.input } : {}),
+        ...(typeof values.output === "number" ? { output: values.output } : {}),
       }
-      if (entry.context === undefined && entry.input === undefined) continue
       declared.push({ key: `${providerID}/${modelID}`, providerID, modelID, limit: entry })
     }
   }
@@ -109,6 +108,37 @@ export function writeModelLimits(limits: Record<string, ModelLimit>, file = glob
     const model = nextModels[declared.modelID]
     if (typeof model !== "object" || model === null || Array.isArray(model)) continue
     nextModels[declared.modelID] = { ...(model as Record<string, unknown>), limit }
+    next[declared.providerID] = { ...(provider as Record<string, unknown>), models: nextModels }
+  }
+  config.providers = next
+  writeConfig(config, file)
+}
+
+/**
+ * Removes the window the plugin wrote, so the model keeps OpenCode's own.
+ * The rest of the model's settings, its output limit for one, stay.
+ */
+export function clearModelContexts(file = globalConfigPath()): void {
+  const config = readConfig(file)
+  const providers = config.providers
+  if (typeof providers !== "object" || providers === null || Array.isArray(providers)) return
+  const next: Record<string, unknown> = { ...(providers as Record<string, unknown>) }
+  for (const declared of readDeclaredModels(file)) {
+    const provider = next[declared.providerID]
+    if (typeof provider !== "object" || provider === null || Array.isArray(provider)) continue
+    const models = (provider as { models?: unknown }).models
+    if (typeof models !== "object" || models === null || Array.isArray(models)) continue
+    const nextModels: Record<string, unknown> = { ...(models as Record<string, unknown>) }
+    const model = nextModels[declared.modelID]
+    if (typeof model !== "object" || model === null || Array.isArray(model)) continue
+    const limit = (model as { limit?: unknown }).limit
+    if (typeof limit !== "object" || limit === null || Array.isArray(limit)) continue
+    const rest = { ...(limit as ModelLimit) }
+    delete rest.context
+    const nextModel = { ...(model as Record<string, unknown>) }
+    if (Object.keys(rest).length) nextModel.limit = rest
+    else delete nextModel.limit
+    nextModels[declared.modelID] = nextModel
     next[declared.providerID] = { ...(provider as Record<string, unknown>), models: nextModels }
   }
   config.providers = next
